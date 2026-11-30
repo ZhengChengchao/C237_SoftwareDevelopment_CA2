@@ -6,8 +6,9 @@
     <div class="card product-detail-card border-0">
         <div class="row g-0">
             <div class="col-lg-6 detail-image-panel">
-                <% if (product.image) { %>
-                    <img class="detail-image" src="/uploads/<%= product.image %>" alt="<%= product.name %>">
+                <% const productImageUrl = imageUrl(product.image); %>
+                <% if (productImageUrl) { %>
+                    <img class="detail-image" src="<%= productImageUrl %>" alt="<%= product.name %>">
                 <% } else { %>
                     <div class="product-placeholder detail-placeholder">♻</div>
                 <% } %>
@@ -103,9 +104,10 @@
                 </form>
             <% } %>
             <p class="mb-0 mt-2"><%= review.comment || 'No written comment.' %></p>
-            <% if (review.image) { %>
+            <% const reviewImageUrl = imageUrl(review.image); %>
+            <% if (reviewImageUrl) { %>
                 <img class="rating-image img-fluid rounded border mt-3"
-                     src="/uploads/<%= review.image %>" alt="Review image from <%= review.buyer_name %>">
+                     src="<%= reviewImageUrl %>" alt="Review image from <%= review.buyer_name %>">
             <% } %>
             </div></article>
         <% }); %>

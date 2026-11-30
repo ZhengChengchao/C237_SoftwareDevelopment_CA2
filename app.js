@@ -4,19 +4,32 @@ const mysql = require('mysql2');
 const session = require('express-session');
 const flash = require('connect-flash');
 const multer = require('multer');
+const { v2: cloudinary } = require('cloudinary');
 const path = require('path');
-const fs = require('fs');
 const app = express();
-const PORT = process.env.PORT || 3000;
 
-// ==================== Database connection ====================
-const db = mysql.createConnection({
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-    ssl: { rejectUnauthorized: false }
+const PORT = process.env.PORT || 4000;
+
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true
 });
+
+// Database connection
+const db = mysql.createConnection({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT) || 4000,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  ssl: {
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: true,
+  },
+});
+
 db.connect((error) => {
     if (error) {
         console.error('Database connection error:', error.message);
@@ -36,27 +49,15 @@ app.use(session({
     cookie: { maxAge: 1000 * 60 * 60 * 24 * 7 }
 }));
 app.use(flash());
-const uploadFolder = path.join('/tmp', 'uploads');
-if (!fs.existsSync(uploadFolder)) {
-    fs.mkdirSync(uploadFolder, { recursive: true });
-}
-const storage = multer.diskStorage({
-    destination: (req, file, callback) => {
-        callback(null, uploadFolder);
-    },
-    filename: (req, file, callback) => {
-        const safeName = Date.now() + '-' + file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-        callback(null, safeName);
-    }
-});
+const allowedImageTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const upload = multer({
-    storage: storage,
+    storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
     fileFilter: (req, file, callback) => {
-        if (file.mimetype.startsWith('image/')) {
+        if (allowedImageTypes.has(file.mimetype)) {
             callback(null, true);
         } else {
-            callback(new Error('Only image uploads are allowed.'));
+            callback(new Error('Only JPEG, PNG, GIF or WebP images are allowed.'));
         }
     }
 });
@@ -90,11 +91,66 @@ function handleDatabaseError(res, label, error) {
     console.error(label + ':', error.message);
     res.status(500).send('A database error occurred.');
 }
-function deleteUploadedFile(filename) {
-    if (!filename) return;
-    const fullPath = path.join(uploadFolder, path.basename(filename));
-    if (fs.existsSync(fullPath)) {
-        fs.unlink(fullPath, () => {});
+function isValidImageBuffer(file) {
+    if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length < 12) return false;
+    const bytes = file.buffer;
+    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isPng = bytes.subarray(0, 8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    const gifSignature = bytes.subarray(0, 6).toString('ascii');
+    const isGif = gifSignature === 'GIF87a' || gifSignature === 'GIF89a';
+    const isWebp = bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+    return isJpeg || isPng || isGif || isWebp;
+}
+function uploadImageToCloudinary(file, folder) {
+    if (!file) return Promise.resolve(null);
+    if (!isValidImageBuffer(file)) {
+        return Promise.reject(new Error('The selected file is not a valid supported image.'));
+    }
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            {
+                folder,
+                resource_type: 'image',
+                unique_filename: true,
+                overwrite: false
+            },
+            (error, result) => {
+                if (error) return reject(error);
+                if (!result || !result.secure_url || !result.secure_url.startsWith('https://')) {
+                    return reject(new Error('Cloudinary did not return a secure image URL.'));
+                }
+                if (result.secure_url.length > 255) {
+                    return reject(new Error('The Cloudinary image URL is too long for the database column.'));
+                }
+                resolve(result.secure_url);
+            }
+        );
+        stream.end(file.buffer);
+    });
+}
+function handleImageUploadError(req, res, error, redirectUrl) {
+    console.error('Image upload error:', error.message);
+    req.flash('error', 'The image could not be uploaded. Check the file and try again.');
+    res.redirect(redirectUrl);
+}
+function imageUrl(image) {
+    if (!image || typeof image !== 'string') return null;
+    const value = image.trim();
+    try {
+        const url = new URL(value);
+        const isCloudinaryImage = url.protocol === 'https:' &&
+            url.hostname === 'res.cloudinary.com' &&
+            /^\/[a-zA-Z0-9_-]+\/image\/upload\//.test(url.pathname);
+        return isCloudinaryImage ? url.href : null;
+    } catch (error) {
+        const filename = path.basename(value);
+        if (filename === value && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(filename)) {
+            return '/uploads/' + encodeURIComponent(filename);
+        }
+        return null;
     }
 }
 function refreshSessionUser(req, callback) {
@@ -203,6 +259,7 @@ app.use((req, res, next) => {
     res.locals.currentUser = req.session.user || null;
     res.locals.successMessages = req.flash('success');
     res.locals.errorMessages = req.flash('error');
+    res.locals.imageUrl = imageUrl;
     next();
 });
 
@@ -298,12 +355,17 @@ app.get('/my-products', isLoggedIn, (req, res) => {
 app.get('/products/new', isLoggedIn, (req, res) => {
     res.render('product/form', { product: null, formAction: '/products/new' });
 });
-app.post('/products/new', isLoggedIn, upload.single('image'), (req, res) => {
+app.post('/products/new', isLoggedIn, upload.single('image'), async (req, res) => {
     const { name, description, category, itemCondition, price, quantity } = req.body;
     if (!name || !description || !category || !itemCondition || Number(price) <= 0 || Number(quantity) < 1) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Please complete every product field correctly.');
         return res.redirect('/products/new');
+    }
+    let image;
+    try {
+        image = await uploadImageToCloudinary(req.file, 'campuscycle/products');
+    } catch (error) {
+        return handleImageUploadError(req, res, error, '/products/new');
     }
     const sql = `INSERT INTO products
         (seller_id, name, description, category, item_condition, price, quantity, image)
@@ -316,13 +378,10 @@ app.post('/products/new', isLoggedIn, upload.single('image'), (req, res) => {
         itemCondition,
         Number(price),
         Number(quantity),
-        req.file ? req.file.filename : null
+        image
     ];
     db.query(sql, values, (error) => {
-        if (error) {
-            deleteUploadedFile(req.file && req.file.filename);
-            return handleDatabaseError(res, 'Create product', error);
-        }
+        if (error) return handleDatabaseError(res, 'Create product', error);
         req.flash('success', 'Product submitted for administrator approval.');
         res.redirect('/my-products');
     });
@@ -342,42 +401,47 @@ app.get('/products/:id/edit', isLoggedIn, (req, res) => {
     );
 });
 app.post('/products/:id/edit', isLoggedIn, upload.single('image'), (req, res) => {
-    const { name, description, category, itemCondition, price, quantity, currentImage } = req.body;
+    const { name, description, category, itemCondition, price, quantity } = req.body;
     if (!name || !description || !category || !itemCondition || Number(price) <= 0 || Number(quantity) < 1) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Please complete every product field correctly.');
         return res.redirect('/products/' + req.params.id + '/edit');
     }
-    const image = req.file ? req.file.filename : (currentImage || null);
-    const sql = `UPDATE products
-                 SET name = ?, description = ?, category = ?, item_condition = ?,
-                     price = ?, quantity = ?, image = ?, status = 'pending',
-                     rejection_reason = NULL
-                 WHERE id = ? AND seller_id = ?`;
-    const values = [
-        name.trim(),
-        description.trim(),
-        category.trim(),
-        itemCondition,
-        Number(price),
-        Number(quantity),
-        image,
-        req.params.id,
-        req.session.user.id
-    ];
-    db.query(sql, values, (error, result) => {
-        if (error) {
-            deleteUploadedFile(req.file && req.file.filename);
-            return handleDatabaseError(res, 'Update product', error);
+    db.query(
+        'SELECT image FROM products WHERE id = ? AND seller_id = ?',
+        [req.params.id, req.session.user.id],
+        async (selectError, products) => {
+            if (selectError) return handleDatabaseError(res, 'Find product image', selectError);
+            if (products.length === 0) return res.status(404).send('Product not found.');
+            let image = products[0].image;
+            try {
+                if (req.file) image = await uploadImageToCloudinary(req.file, 'campuscycle/products');
+            } catch (error) {
+                return handleImageUploadError(req, res, error, '/products/' + req.params.id + '/edit');
+            }
+            const sql = `UPDATE products
+                         SET name = ?, description = ?, category = ?, item_condition = ?,
+                             price = ?, quantity = ?, image = ?, status = 'pending',
+                             rejection_reason = NULL
+                         WHERE id = ? AND seller_id = ?`;
+            const values = [
+                name.trim(),
+                description.trim(),
+                category.trim(),
+                itemCondition,
+                Number(price),
+                Number(quantity),
+                image,
+                req.params.id,
+                req.session.user.id
+            ];
+            db.query(sql, values, (error, result) => {
+                if (error) return handleDatabaseError(res, 'Update product', error);
+                if (result.affectedRows === 0) return res.status(404).send('Product not found.');
+                req.flash('success', 'Product updated and returned for approval.');
+                res.redirect('/my-products');
+            });
         }
-        if (result.affectedRows === 0) {
-            deleteUploadedFile(req.file && req.file.filename);
-            return res.status(404).send('Product not found.');
-        }
-        if (req.file && currentImage) deleteUploadedFile(currentImage);
-        req.flash('success', 'Product updated and returned for approval.');
-        res.redirect('/my-products');
-    });
+    );
 });
 app.post('/products/:id/delete', isLoggedIn, (req, res) => {
     db.query(
@@ -394,7 +458,6 @@ app.post('/products/:id/delete', isLoggedIn, (req, res) => {
                         req.flash('error', 'Products with reservation history cannot be deleted.');
                         return res.redirect('/my-products');
                     }
-                    deleteUploadedFile(products[0].image);
                     req.flash('success', 'Product deleted.');
                     res.redirect('/my-products');
                 }
@@ -856,12 +919,17 @@ app.get('/reservations/:id/rating', isLoggedIn, (req, res) => {
         });
     });
 });
-app.post('/reservations/:id/rating', isLoggedIn, upload.single('ratingImage'), (req, res) => {
+app.post('/reservations/:id/rating', isLoggedIn, upload.single('ratingImage'), async (req, res) => {
     const ratingValue = Number(req.body.rating);
     if (ratingValue < 1 || ratingValue > 5) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Choose a rating from 1 to 5.');
         return res.redirect('/reservations/' + req.params.id + '/rating');
+    }
+    let image;
+    try {
+        image = await uploadImageToCloudinary(req.file, 'campuscycle/ratings');
+    } catch (error) {
+        return handleImageUploadError(req, res, error, '/reservations/' + req.params.id + '/rating');
     }
     const sql = `INSERT INTO ratings
         (reservation_id, product_id, buyer_id, seller_id, rating, comment, image)
@@ -869,14 +937,11 @@ app.post('/reservations/:id/rating', isLoggedIn, upload.single('ratingImage'), (
          FROM reservations
          WHERE id = ? AND buyer_id = ? AND status = 'completed'
                AND rating_admin_delete_count < 2`;
-    const image = req.file ? req.file.filename : null;
     db.query(sql, [ratingValue, (req.body.comment || '').trim(), image, req.params.id, req.session.user.id], (error, result) => {
         if (error) {
-            deleteUploadedFile(image);
             req.flash('error', error.code === 'ER_DUP_ENTRY' ? 'You already rated this reservation.' : 'Rating could not be saved.');
             return res.redirect('/history');
         }
-        if (!result.affectedRows) deleteUploadedFile(image);
         req.flash(result.affectedRows ? 'success' : 'error', result.affectedRows ? 'Rating submitted.' : 'Rating is not allowed.');
         res.redirect('/history');
     });
@@ -898,30 +963,24 @@ app.get('/ratings/:id/edit', isLoggedIn, (req, res) => {
 app.post('/ratings/:id/edit', isLoggedIn, upload.single('ratingImage'), (req, res) => {
     const ratingValue = Number(req.body.rating);
     if (ratingValue < 1 || ratingValue > 5) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Choose a rating from 1 to 5.');
         return res.redirect('/ratings/' + req.params.id + '/edit');
     }
     db.query('SELECT image FROM ratings WHERE id = ? AND buyer_id = ?',
-        [req.params.id, req.session.user.id], (selectError, ratings) => {
-            if (selectError) {
-                deleteUploadedFile(req.file && req.file.filename);
-                return handleDatabaseError(res, 'Find rating image', selectError);
-            }
-            if (ratings.length === 0) {
-                deleteUploadedFile(req.file && req.file.filename);
-                return res.status(404).send('Rating not found.');
-            }
+        [req.params.id, req.session.user.id], async (selectError, ratings) => {
+            if (selectError) return handleDatabaseError(res, 'Find rating image', selectError);
+            if (ratings.length === 0) return res.status(404).send('Rating not found.');
             const oldImage = ratings[0].image;
-            const image = req.file ? req.file.filename : oldImage;
+            let image = oldImage;
+            try {
+                if (req.file) image = await uploadImageToCloudinary(req.file, 'campuscycle/ratings');
+            } catch (error) {
+                return handleImageUploadError(req, res, error, '/ratings/' + req.params.id + '/edit');
+            }
             const sql = `UPDATE ratings SET rating = ?, comment = ?, image = ?
                          WHERE id = ? AND buyer_id = ?`;
             db.query(sql, [ratingValue, (req.body.comment || '').trim(), image, req.params.id, req.session.user.id], (error) => {
-                if (error) {
-                    deleteUploadedFile(req.file && req.file.filename);
-                    return handleDatabaseError(res, 'Update rating', error);
-                }
-                if (req.file && oldImage) deleteUploadedFile(oldImage);
+                if (error) return handleDatabaseError(res, 'Update rating', error);
                 req.flash('success', 'Rating updated.');
                 res.redirect('/history');
             });
@@ -941,7 +1000,6 @@ app.post('/ratings/:id/delete', isLoggedIn, (req, res) => {
                 [req.params.id, req.session.user.id],
                 (error) => {
                     if (error) return handleDatabaseError(res, 'Delete rating', error);
-                    deleteUploadedFile(ratings[0].image);
                     req.flash('success', 'Rating deleted.');
                     res.redirect('/history');
                 }
@@ -997,7 +1055,6 @@ app.post('/admin/ratings/:id/delete', isAdmin, (req, res) => {
                             if (commitError) {
                                 return db.rollback(() => handleDatabaseError(res, 'Save rating moderation', commitError));
                             }
-                            deleteUploadedFile(rating.image);
                             req.flash('success', message);
                             res.redirect('/products/' + rating.product_id);
                         });
@@ -1054,16 +1111,18 @@ app.get('/reports/product/:productId', isLoggedIn, (req, res) => {
 });
 app.post('/reports/product/:productId', isLoggedIn, upload.single('evidenceImage'), (req, res) => {
     if (!req.body.category || !(req.body.description || '').trim()) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Choose a category and describe the issue.');
         return res.redirect('/reports/product/' + req.params.productId);
     }
     const productSql = 'SELECT id, seller_id FROM products WHERE id = ? AND seller_id <> ?';
-    db.query(productSql, [req.params.productId, req.session.user.id], (productError, products) => {
+    db.query(productSql, [req.params.productId, req.session.user.id], async (productError, products) => {
         if (productError) return handleDatabaseError(res, 'Report product', productError);
-        if (products.length === 0) {
-            deleteUploadedFile(req.file && req.file.filename);
-            return res.status(404).send('Product cannot be reported.');
+        if (products.length === 0) return res.status(404).send('Product cannot be reported.');
+        let image;
+        try {
+            image = await uploadImageToCloudinary(req.file, 'campuscycle/reports');
+        } catch (error) {
+            return handleImageUploadError(req, res, error, '/reports/product/' + req.params.productId);
         }
         const sql = `INSERT INTO reports
             (reporter_id, reported_user_id, reported_product_id, category, description, evidence_image)
@@ -1074,7 +1133,7 @@ app.post('/reports/product/:productId', isLoggedIn, upload.single('evidenceImage
             products[0].id,
             req.body.category,
             (req.body.description || '').trim(),
-            req.file ? req.file.filename : null
+            image
         ];
         db.query(sql, values, (error) => {
             if (error) return handleDatabaseError(res, 'Submit report', error);
@@ -1099,15 +1158,19 @@ app.get('/reports/user/:userId', isLoggedIn, (req, res) => {
         }
     );
 });
-app.post('/reports/user/:userId', isLoggedIn, upload.single('evidenceImage'), (req, res) => {
+app.post('/reports/user/:userId', isLoggedIn, upload.single('evidenceImage'), async (req, res) => {
     if (!req.body.category || !(req.body.description || '').trim()) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Choose a category and describe the issue.');
         return res.redirect('/reports/user/' + req.params.userId);
     }
     if (Number(req.params.userId) === req.session.user.id) {
-        deleteUploadedFile(req.file && req.file.filename);
         return res.status(403).send('You cannot report yourself.');
+    }
+    let image;
+    try {
+        image = await uploadImageToCloudinary(req.file, 'campuscycle/reports');
+    } catch (error) {
+        return handleImageUploadError(req, res, error, '/reports/user/' + req.params.userId);
     }
     const sql = `INSERT INTO reports
         (reporter_id, reported_user_id, category, description, evidence_image)
@@ -1116,7 +1179,7 @@ app.post('/reports/user/:userId', isLoggedIn, upload.single('evidenceImage'), (r
         req.session.user.id,
         req.body.category,
         (req.body.description || '').trim(),
-        req.file ? req.file.filename : null,
+        image,
         req.params.userId
     ];
     db.query(sql, values, (error, result) => {
@@ -1157,7 +1220,6 @@ app.get('/reports/:id/edit', isLoggedIn, (req, res) => {
 });
 app.post('/reports/:id/edit', isLoggedIn, upload.single('evidenceImage'), (req, res) => {
     if (!req.body.category || !(req.body.description || '').trim()) {
-        deleteUploadedFile(req.file && req.file.filename);
         req.flash('error', 'Choose a category and describe the issue.');
         return res.redirect('/reports/' + req.params.id + '/edit');
     }
@@ -1165,18 +1227,19 @@ app.post('/reports/:id/edit', isLoggedIn, upload.single('evidenceImage'), (req, 
         `SELECT evidence_image FROM reports
          WHERE id = ? AND reporter_id = ? AND status = 'pending'`,
         [req.params.id, req.session.user.id],
-        (selectError, reports) => {
-            if (selectError) {
-                deleteUploadedFile(req.file && req.file.filename);
-                return handleDatabaseError(res, 'Find report image', selectError);
-            }
+        async (selectError, reports) => {
+            if (selectError) return handleDatabaseError(res, 'Find report image', selectError);
             if (reports.length === 0) {
-                deleteUploadedFile(req.file && req.file.filename);
                 req.flash('error', 'Report cannot be updated.');
                 return res.redirect('/my-reports');
             }
             const oldImage = reports[0].evidence_image;
-            const image = req.file ? req.file.filename : oldImage;
+            let image = oldImage;
+            try {
+                if (req.file) image = await uploadImageToCloudinary(req.file, 'campuscycle/reports');
+            } catch (error) {
+                return handleImageUploadError(req, res, error, '/reports/' + req.params.id + '/edit');
+            }
             const sql = `UPDATE reports SET category = ?, description = ?, evidence_image = ?
                          WHERE id = ? AND reporter_id = ? AND status = 'pending'`;
             db.query(
@@ -1185,12 +1248,10 @@ app.post('/reports/:id/edit', isLoggedIn, upload.single('evidenceImage'), (req, 
                     req.params.id, req.session.user.id],
                 (error, result) => {
                     if (error || !result.affectedRows) {
-                        deleteUploadedFile(req.file && req.file.filename);
                         if (error) return handleDatabaseError(res, 'Update report', error);
                         req.flash('error', 'Report cannot be updated.');
                         return res.redirect('/my-reports');
                     }
-                    if (req.file && oldImage) deleteUploadedFile(oldImage);
                     req.flash('success', 'Report updated.');
                     res.redirect('/my-reports');
                 }
@@ -1214,7 +1275,6 @@ app.post('/reports/:id/delete', isLoggedIn, (req, res) => {
                 [req.params.id, req.session.user.id],
                 (deleteError) => {
                     if (deleteError) return handleDatabaseError(res, 'Delete report', deleteError);
-                    deleteUploadedFile(reports[0].evidence_image);
                     req.flash('success', 'Report deleted.');
                     res.redirect('/my-reports');
                 }
@@ -1396,8 +1456,11 @@ app.use((req, res) => {
 });
 app.use((error, req, res, next) => {
     console.error('Application error:', error.message);
-    if (error instanceof multer.MulterError || error.message === 'Only image uploads are allowed.') {
-        req.flash('error', error.message);
+    if (error instanceof multer.MulterError || error.message === 'Only JPEG, PNG, GIF or WebP images are allowed.') {
+        const message = error.code === 'LIMIT_FILE_SIZE'
+            ? 'The image is too large. Choose an image smaller than 5 MB.'
+            : error.message;
+        req.flash('error', message);
         return res.redirect(req.get('referer') || '/');
     }
     res.status(500).send('An application error occurred.');

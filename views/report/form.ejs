@@ -38,20 +38,23 @@
               <div class="form-text">Explain what happened clearly so an administrator can review it.</div>
             </div>
 
-            <% if (report && report.evidence_image) { %>
+            <% const currentEvidenceUrl = report ? imageUrl(report.evidence_image) : null; %>
+            <% if (currentEvidenceUrl) { %>
               <div class="mb-3">
                 <p class="form-label">Current evidence image</p>
-                <a href="/uploads/<%= report.evidence_image %>" target="_blank" rel="noopener noreferrer">
-                  <img class="img-fluid rounded border" src="/uploads/<%= report.evidence_image %>" alt="Current report evidence">
+                <a href="<%= currentEvidenceUrl %>" target="_blank" rel="noopener noreferrer">
+                  <img class="img-fluid rounded border" src="<%= currentEvidenceUrl %>" alt="Current report evidence">
                 </a>
               </div>
             <% } %>
 
             <div class="mb-3">
               <label for="evidenceImage" class="form-label"><%= report ? 'Replace evidence image (optional)' : 'Evidence image (optional)' %></label>
-              <input class="form-control" id="evidenceImage" name="evidenceImage" type="file" accept="image/*">
+              <input class="form-control" id="evidenceImage" name="evidenceImage" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp">
               <% if (report && report.evidence_image) { %>
                 <div class="form-text">Leave this empty to keep the current evidence image.</div>
+              <% } else { %>
+                <div class="form-text">JPEG, PNG, GIF or WebP, up to 5 MB.</div>
               <% } %>
             </div>
 

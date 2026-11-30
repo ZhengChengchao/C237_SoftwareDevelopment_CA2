@@ -84,8 +84,9 @@
             <div class="col-sm-6 col-lg-4">
                 <article class="card product-card h-100">
                     <div class="product-image-frame">
-                        <% if (product.image) { %>
-                            <img class="product-image" src="/uploads/<%= product.image %>" alt="<%= product.name %>">
+                        <% const productImageUrl = imageUrl(product.image); %>
+                        <% if (productImageUrl) { %>
+                            <img class="product-image" src="<%= productImageUrl %>" alt="<%= product.name %>">
                         <% } else { %>
                             <div class="product-placeholder">♻</div>
                         <% } %>

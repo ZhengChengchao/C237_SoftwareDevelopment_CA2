@@ -36,16 +36,17 @@
 
             <div class="mb-3">
               <label for="ratingImage" class="form-label">Review image <span class="text-secondary">(optional)</span></label>
-              <input class="form-control" id="ratingImage" name="ratingImage" type="file" accept="image/*">
+              <input class="form-control" id="ratingImage" name="ratingImage" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp">
               <div class="form-text">
                 <% if (rating && rating.image) { %>
                   Leave this empty to keep the existing image, or choose a new image to replace it.
                 <% } else { %>
-                  You can submit the rating and comment without an image.
+                  You can submit the rating and comment without an image. JPEG, PNG, GIF or WebP, up to 5 MB.
                 <% } %>
               </div>
-              <% if (rating && rating.image) { %>
-                <img class="rating-image img-fluid rounded border mt-3" src="/uploads/<%= rating.image %>" alt="Current review image">
+              <% const currentRatingImageUrl = rating ? imageUrl(rating.image) : null; %>
+              <% if (currentRatingImageUrl) { %>
+                <img class="rating-image img-fluid rounded border mt-3" src="<%= currentRatingImageUrl %>" alt="Current review image">
               <% } %>
             </div>
 

@@ -63,11 +63,12 @@
                                 <dd class="col-sm-8"><%= item.rating_value %>/5</dd>
                                 <dt class="col-sm-4">Comment</dt>
                                 <dd class="col-sm-8 mb-0"><%= item.rating_comment || 'No written comment.' %></dd>
-                                <% if (item.rating_image) { %>
+                                <% const historyRatingImageUrl = imageUrl(item.rating_image); %>
+                                <% if (historyRatingImageUrl) { %>
                                     <dt class="col-sm-4 mt-3">Image</dt>
                                     <dd class="col-sm-8 mt-3 mb-0">
                                         <img class="rating-image img-fluid rounded border"
-                                             src="/uploads/<%= item.rating_image %>" alt="Review image for <%= item.product_name %>">
+                                             src="<%= historyRatingImageUrl %>" alt="Review image for <%= item.product_name %>">
                                     </dd>
                                 <% } %>
                             </dl>

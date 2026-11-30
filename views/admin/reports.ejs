@@ -33,9 +33,10 @@
                 <dd class="col-sm-9"><%= item.description %></dd>
                 <dt class="col-sm-3">Evidence image</dt>
                 <dd class="col-sm-9">
-                  <% if (item.evidence_image) { %>
-                    <a href="/uploads/<%= item.evidence_image %>" target="_blank" rel="noopener noreferrer">
-                      <img class="img-fluid rounded border" src="/uploads/<%= item.evidence_image %>" alt="Evidence for report #<%= item.id %>">
+                  <% const evidenceUrl = imageUrl(item.evidence_image); %>
+                  <% if (evidenceUrl) { %>
+                    <a href="<%= evidenceUrl %>" target="_blank" rel="noopener noreferrer">
+                      <img class="img-fluid rounded border" src="<%= evidenceUrl %>" alt="Evidence for report #<%= item.id %>">
                     </a>
                   <% } else { %>
                     <span class="text-muted">No evidence image provided.</span>
