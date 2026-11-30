@@ -21,7 +21,7 @@
                 <% if (currentUser) { %>
                     <li class="nav-item"><a class="nav-link nav-action" href="/products/new">Sell an Item</a></li>
                     <% if (currentUser.role === 'admin') { %>
-                        <li class="nav-item"><a class="nav-link" href="/admin">Admin</a></li>
+                        <li class="nav-item"><a class="nav-link" href="/admin">Dashboard</a></li>
                     <% } %>
                     <li class="nav-item"><a class="nav-link" href="/profile"><%= currentUser.name %></a></li>
                     <li class="nav-item">
