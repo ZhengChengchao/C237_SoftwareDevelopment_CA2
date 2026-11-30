@@ -10,7 +10,12 @@ Originally developed as a team project for **C237 Software Application Developme
 
 **[Visit CampusCycle](https://c237-software-development-ca-2-nu.vercel.app/)**
 
-**Demo Video:** [[Add updated demonstration video link](https://youtu.be/A2x_j6i34as)]
+## Demo Video
+
+Watch the CampusCycle walkthrough to see the marketplace,
+admin approval and reservation process.
+
+[Watch CampusCycle Demo](https://youtu.be/A2x_j6i34as)
 
 The live application is intended for demonstration and testing. Please do not enter sensitive personal information.
 
